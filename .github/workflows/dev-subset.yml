@@ -1,0 +1,74 @@
+name: ple-dev-subset
+
+on:
+  push:
+    branches: [dev-subset]
+  workflow_dispatch:
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [gemini-3.1-flash-lite, gemini-3.5-flash]
+    steps:
+      - name: Checkout entry
+        uses: actions/checkout@v4
+        with:
+          path: entry
+          fetch-depth: 0
+
+      - name: Checkout competition kit
+        run: git clone --depth 1 https://github.com/google-research/ple.git kit
+
+      - name: Install uv and Harbor
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          uv tool install harbor==0.20.0 --with websockets
+
+      - name: Point the entry at this job's model (local run only)
+        run: |
+          python3 - "${{ matrix.model }}" <<'PY'
+          import re, sys, pathlib
+          model = sys.argv[1]
+          p = pathlib.Path("entry/submission.yaml")
+          text = p.read_text()
+          text = re.sub(r"^model_api:.*$", f"model_api: openai-compatible/{model}", text, flags=re.M)
+          p.write_text(text)
+          print(text)
+          PY
+
+      - name: Free disk
+        run: docker system df; df -h /
+
+      - name: Run 4 dev tasks on ${{ matrix.model }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODEL_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          JUDGE_MODEL: ${{ matrix.model }}
+        run: |
+          cd kit
+          uv run python eval/run.py ../entry \
+            --tasks data-center-site-model,backfeed-energization-reply,foundation-strategy,seismic-diaphragm-shear \
+            2>&1 | tee /tmp/eval-${{ matrix.model }}.log
+
+      - name: Summarise results.json
+        if: always()
+        run: |
+          echo "===== results.json"
+          cat entry/artifacts/results.json 2>/dev/null | head -200 || echo "no results.json"
+          echo "===== artifact manifest"
+          python3 - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("entry/artifacts/manifest.json")
+          if p.exists():
+              m = json.loads(p.read_text())
+              for t, v in sorted(m.get("tasks", {}).items()):
+                  print(t, v.get("reward"), v.get("ended"))
+          else:
+              print("no manifest.json")
+          PY
