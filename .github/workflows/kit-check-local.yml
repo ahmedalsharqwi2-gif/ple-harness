@@ -33,6 +33,14 @@ jobs:
           uv run python -m kit check ../entry --cancel-test 2>&1 | tee /tmp/kit-check.log
           exit ${PIPESTATUS[0]}
 
+
+      - name: Dump kit logs on failure
+        if: always()
+        run: |
+          for f in $(find "$HOME/.cache/plebench" -type f 2>/dev/null | head -20); do
+            echo "===== $f"; tail -60 "$f";
+          done
+
       - name: Scan logs for the key (must be empty)
         if: always()
         env:
