@@ -22,6 +22,39 @@ STRIP = ("store", "metadata", "service_tier")
 UNKNOWN_FIELD = re.compile(r'Unknown name \\?"([A-Za-z0-9_.]+)\\?"')
 MAX_RETRIES = 6
 CHUNK = 64 * 1024
+# Gemini returns a `thought_signature` with every function call and requires it
+# back on the next turn; Pi drops it, so the proxy keeps the signatures and puts
+# them back on the assistant tool calls the client sends up again.
+SIGNATURES: dict[str, str] = {}
+SIGNATURE = re.compile(r'"thought_signature"\s*:\s*"([^"]+)"')
+TOOL_ID = re.compile(r'"id"\s*:\s*"([^"]+)"')
+
+
+def _harvest(body: bytes) -> None:
+  """Records thought signatures found in an upstream response body."""
+  text = body.decode("utf-8", "replace")
+  for match in re.finditer(r'"tool_calls"', text):
+    window = text[match.start():match.start() + 4000]
+    ids = TOOL_ID.findall(window)
+    signatures = SIGNATURE.findall(window)
+    for tool_id, signature in zip(ids, signatures):
+      SIGNATURES[tool_id] = signature
+
+
+def _reattach(payload: dict) -> bool:
+  """Puts stored thought signatures back on assistant tool calls."""
+  changed = False
+  for message in payload.get("messages") or []:
+    if not isinstance(message, dict):
+      continue
+    for call in message.get("tool_calls") or []:
+      if not isinstance(call, dict):
+        continue
+      signature = SIGNATURES.get(call.get("id") or "")
+      if signature and "extra_content" not in call:
+        call["extra_content"] = {"google": {"thought_signature": signature}}
+        changed = True
+  return changed
 
 
 def _upstream() -> str:
@@ -64,6 +97,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     if isinstance(payload, dict):
       for field in STRIP:
         payload.pop(field, None)
+      _reattach(payload)
       body = json.dumps(payload).encode()
 
     url = self._target()
@@ -94,19 +128,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
       self._relay_error(502, b"upstream unreachable")
       return
 
+    buffered = response.read()
+    _harvest(buffered)
     self.send_response(response.status)
     self.send_header(
         "Content-Type", response.headers.get("Content-Type", "application/json")
     )
-    self.send_header("Transfer-Encoding", "chunked")
+    self.send_header("Content-Length", str(len(buffered)))
     self.end_headers()
-    while True:
-      chunk = response.read(CHUNK)
-      if not chunk:
-        break
-      self.wfile.write(b"%X\r\n%s\r\n" % (len(chunk), chunk))
-      self.wfile.flush()
-    self.wfile.write(b"0\r\n\r\n")
+    self.wfile.write(buffered)
     self.wfile.flush()
 
   def _relay_error(self, status: int, detail: bytes) -> None:
