@@ -13,7 +13,8 @@
 # limitations under the License.
 
 name: my-harness
-model_api: google-cloud/claude-opus-5-5
+model_api: openai-compatible/gpt-oss-120b
+model_base_url: https://api.groq.com/openai/v1  # local-check branch only: free Groq endpoint, key from Actions secret
 install: >-
   npm ci --prefix {src} --no-fund --no-audit
   && uv venv --python 3.12 /opt/harness/venv

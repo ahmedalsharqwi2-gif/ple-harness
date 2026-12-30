@@ -1,0 +1,42 @@
+name: ple-kit-local-model
+
+on:
+  push:
+    branches: [kit-check-local]
+  workflow_dispatch:
+
+jobs:
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout entry
+        uses: actions/checkout@v4
+        with:
+          path: entry
+          fetch-depth: 0
+
+      - name: Checkout competition kit
+        run: git clone --depth 1 https://github.com/google-research/ple.git kit
+
+      - name: Install uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: kit validate
+        run: cd kit && uv run python -m kit validate ../entry
+
+      - name: kit check (own model, local-run path)
+        env:
+          MODEL_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          cd kit
+          uv run python -m kit check ../entry --cancel-test 2>&1 | tee /tmp/kit-check.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Scan logs for the key (must be empty)
+        if: always()
+        env:
+          MODEL_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          echo "occurrences of the key in the check log: $(grep -c -F "$MODEL_API_KEY" /tmp/kit-check.log || true)"
+          echo "occurrences of the key in the entry tree: $(grep -r -F -c "$MODEL_API_KEY" entry 2>/dev/null | wc -l)"
