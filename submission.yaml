@@ -13,8 +13,8 @@
 # limitations under the License.
 
 name: my-harness
-model_api: openai-compatible/openai/gpt-oss-120b
-model_base_url: https://api.groq.com/openai/v1  # local-check branch only: free Groq endpoint, key from Actions secret
+model_api: openai-compatible/gemini-3.1-flash-lite
+model_base_url: https://generativelanguage.googleapis.com/v1beta/openai  # local-check branch only: free Gemini API key from an Actions secret
 install: >-
   npm ci --prefix {src} --no-fund --no-audit
   && uv venv --python 3.12 /opt/harness/venv
