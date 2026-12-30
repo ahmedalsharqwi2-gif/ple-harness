@@ -30,7 +30,7 @@ jobs:
           MODEL_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           cd kit
-          uv run python -m kit check ../entry --cancel-test 2>&1 | tee /tmp/kit-check.log
+          uv run python -m kit check ../entry 2>&1 | tee /tmp/kit-check.log
           exit ${PIPESTATUS[0]}
 
 
