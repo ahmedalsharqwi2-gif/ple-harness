@@ -91,8 +91,13 @@ def provider() -> tuple[str, dict[str, Any]]:
         "api": "google-generative-ai",
         "apiKey": "$GEMINI_API_KEY",
     }
+  # Some OpenAI-compatible endpoints refuse request fields Pi sends (`store`
+  # and friends). A local proxy drops the ones the upstream rejects and streams
+  # the answer back, so the harness works on strict endpoints too.
+  import sanitize_proxy
+
   return "model", {
-      "baseUrl": os.environ["MODEL_BASE_URL"],
+      "baseUrl": sanitize_proxy.start(),
       "api": "openai-completions",
       "apiKey": "$MODEL_API_KEY",
   }
