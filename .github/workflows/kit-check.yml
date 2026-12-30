@@ -1,0 +1,47 @@
+name: ple-kit
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout entry
+        uses: actions/checkout@v4
+        with:
+          path: entry
+          fetch-depth: 0
+
+      - name: Checkout competition kit
+        run: git clone --depth 1 https://github.com/google-research/ple.git kit
+
+      - name: Install uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Tool versions
+        run: |
+          uv --version
+          docker version
+          python3 --version
+
+      - name: Entry inventory
+        run: |
+          echo "files: $(find entry -type f -not -path 'entry/.git/*' | wc -l)"
+          du -sh entry/artifacts
+          cat entry/submission.yaml
+
+      - name: kit validate
+        run: cd kit && uv run python -m kit validate ../entry
+
+      - name: kit artifacts
+        run: cd kit && uv run python -m kit artifacts ../entry
+
+      - name: kit build (runs install in the builder container)
+        run: cd kit && uv run python -m kit build ../entry
+
+      - name: kit check (stops at the model stage without a proxy)
+        continue-on-error: true
+        run: cd kit && uv run python -m kit check ../entry --no-smoke
