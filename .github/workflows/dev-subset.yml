@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [gemini-3.1-flash-lite, gemini-3.5-flash]
+        model: [DeepSeek-V4.1-Flash, Qwen4-35B-A3B]
     steps:
       - name: Checkout entry
         uses: actions/checkout@v4
@@ -38,6 +38,11 @@ jobs:
           p = pathlib.Path("entry/submission.yaml")
           text = p.read_text()
           text = re.sub(r"^model_api:.*$", f"model_api: openai-compatible/{model}", text, flags=re.M)
+          base = "https://api.tokenlab.amd.com/v1"
+          if re.search(r"^model_base_url:.*$", text, flags=re.M):
+              text = re.sub(r"^model_base_url:.*$", f"model_base_url: {base}", text, flags=re.M)
+          else:
+              text = text.replace("model_api:", f"model_base_url: {base}\nmodel_api:", 1)
           p.write_text(text)
           print(text)
           PY
@@ -57,7 +62,7 @@ jobs:
       - name: Run 4 dev tasks on ${{ matrix.model }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          MODEL_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL_API_KEY: ${{ secrets.TOKENLAB_API_KEY }}
           JUDGE_MODEL: ${{ matrix.model }}
         run: |
           set -o pipefail
