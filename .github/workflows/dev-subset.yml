@@ -45,12 +45,15 @@ jobs:
       - name: Free disk
         run: docker system df; df -h /
 
+      # pipefail matters: without it the tee pipeline hides a failing eval and
+      # the job reports success with no results at all.
       - name: Run 4 dev tasks on ${{ matrix.model }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           MODEL_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           JUDGE_MODEL: ${{ matrix.model }}
         run: |
+          set -o pipefail
           cd kit
           uv run python eval/run.py ../entry \
             --tasks data-center-site-model,backfeed-energization-reply,foundation-strategy,seismic-diaphragm-shear \
@@ -60,7 +63,7 @@ jobs:
         if: always()
         run: |
           echo "===== results.json"
-          cat entry/artifacts/results.json 2>/dev/null | head -200 || echo "no results.json"
+          cat entry/artifacts/results.json 2>/dev/null || echo "NO results.json"
           echo "===== artifact manifest"
           python3 - <<'PY'
           import json, pathlib
@@ -72,3 +75,13 @@ jobs:
           else:
               print("no manifest.json")
           PY
+
+      - name: Upload results and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ple-dev-${{ matrix.model }}
+          path: |
+            entry/artifacts/results.json
+            /tmp/eval-${{ matrix.model }}.log
+          if-no-files-found: warn
