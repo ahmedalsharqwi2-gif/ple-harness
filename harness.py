@@ -67,16 +67,16 @@ NOTE = (
     " container, whose working directory is {workdir}; it has no internet"
     " access. Read the whole instruction and the files it points to, put every"
     " deliverable exactly where and in the format the instruction asks, and"
-    " check what you wrote. A deliverable is a real file: write it under"
-    " {workdir}/files/ at the exact path the instruction names, because the"
-    " grader reads files/ and a final message alone scores zero. When you are"
-    " done, reply with a short summary of what you delivered and where."
+    " check what you wrote. A deliverable is a real file at the exact path the"
+    " instruction names, not a description of one: a final message alone scores"
+    " zero. When you are done, reply with a short summary of what you"
+    " delivered and where."
 )
 # Second pass, used only when the first pass left nothing under files/.
 RETRY_NOTE = (
-    " IMPORTANT: your previous pass wrote no file under files/, so the grader"
-    " would read nothing. Write the deliverable now as a real file at the exact"
-    " path the instruction names, then state the path you wrote."
+    " IMPORTANT: your previous pass wrote no new file anywhere in the project,"
+    " so the grader would read nothing. Write the deliverable now as a real"
+    " file at the exact path the instruction names, then state that path."
 )
 
 
@@ -261,19 +261,41 @@ async def _pi_run(argv, session, env, work, run) -> Any:
   )
 
 
-async def _deliverable_present(session: taskbridge.Session) -> bool:
-  """Reports whether the task container holds any file under `files/`.
+async def _marker(session: taskbridge.Session) -> str:
+  """Creates a timestamp marker in the task container and returns its path.
 
   Args:
     session: Active task session.
 
   Returns:
-    True when at least one file exists, or when the check itself failed (in
-    which case the run is not retried).
+    The marker's path, or an empty string when it could not be created.
   """
+  path = "/tmp/.ple-pass-marker"
+  try:
+    await session.exec(f"touch {path}")
+  except Exception:  # noqa: BLE001 - a failed probe must not fail the task
+    return ""
+  return path
+
+
+async def _deliverable_present(session: taskbridge.Session, marker: str) -> bool:
+  """Reports whether the pass wrote any new file inside the project.
+
+  Each task declares its own deliverable paths, so this does not guess one: it
+  asks the container for files newer than the pass marker.
+
+  Args:
+    session: Active task session.
+    marker: Marker path from `_marker`, or "" when it could not be created.
+
+  Returns:
+    True when at least one new file exists, or when the check itself failed.
+  """
+  if not marker:
+    return True
   try:
     result = await session.exec(
-        f"find {session.workdir}/files -type f 2>/dev/null | head -5"
+        f"find {session.workdir} -type f -newer {marker} 2>/dev/null | head -5"
     )
   except Exception:  # noqa: BLE001 - a failed probe must not fail the task
     return True
@@ -342,11 +364,12 @@ async def solve(session: taskbridge.Session) -> str:
           NOTE.format(workdir=session.workdir),
       ]
       run = Run(session, model)
+      marker = await _marker(session)
       done = await _pi_run(argv, session, env, work, run)
-      if not await _deliverable_present(session):
+      if not await _deliverable_present(session, marker):
         await session.log(
-            "pi: nothing under files/ after the first pass; second pass asking"
-            " for the deliverable"
+            "pi: no new file in the project after the first pass; second pass"
+            " asking for the deliverable"
         )
         retry = list(argv)
         retry[-1] = retry[-1] + RETRY_NOTE
