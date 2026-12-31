@@ -30,6 +30,11 @@ SIGNATURE = re.compile(r'"thought_signature"\s*:\s*"([^"]+)"')
 TOOL_ID = re.compile(r'"id"\s*:\s*"([^"]+)"')
 
 
+def _log(line: str) -> None:
+  """Writes one proxy line to the serve log, immediately."""
+  print("[proxy] " + line, flush=True)
+
+
 def _harvest(body: bytes) -> None:
   """Records thought signatures found in an upstream response body."""
   text = body.decode("utf-8", "replace")
@@ -118,17 +123,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
           payload.pop(match.group(1), None)
           body = json.dumps(payload).encode()
           continue
+        _log(f"POST {url} -> {error.code} body[:300]={detail[:300]!r}")
         self._relay_error(error.code, detail)
         return
       except urllib.error.URLError as error:
+        _log(f"POST {url} -> 502 {str(error)[:300]}")
         self._relay_error(502, str(error).encode())
         return
 
     if response is None:
+      _log(f"POST {url} -> 502 upstream unreachable")
       self._relay_error(502, b"upstream unreachable")
       return
 
     buffered = response.read()
+    _log(f"POST {url} -> {response.status} body[:300]={buffered[:300]!r}")
     _harvest(buffered)
     self.send_response(response.status)
     self.send_header(
@@ -157,14 +166,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
           urllib.request.Request(url, headers=headers), timeout=120
       )
       payload = response.read()
+      _log(f"GET {url} -> {response.status} body[:300]={payload[:300]!r}")
       self.send_response(response.status)
       self.send_header("Content-Type", "application/json")
       self.send_header("Content-Length", str(len(payload)))
       self.end_headers()
       self.wfile.write(payload)
     except urllib.error.HTTPError as error:
-      self._relay_error(error.code, error.read())
+      detail = error.read()
+      _log(f"GET {url} -> {error.code} body[:300]={detail[:300]!r}")
+      self._relay_error(error.code, detail)
     except urllib.error.URLError as error:
+      _log(f"GET {url} -> 502 {str(error)[:300]}")
       self._relay_error(502, str(error).encode())
 
 
