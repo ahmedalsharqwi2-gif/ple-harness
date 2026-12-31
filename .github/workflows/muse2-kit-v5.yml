@@ -1,0 +1,51 @@
+name: muse2-v5-kit-check
+
+on:
+  push:
+    branches: [muse2-v5]
+  workflow_dispatch:
+
+jobs:
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout entry
+        uses: actions/checkout@v4
+        with:
+          path: entry
+          fetch-depth: 0
+
+      - name: Checkout competition kit
+        run: git clone --depth 1 https://github.com/google-research/ple.git kit
+
+      - name: Install uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Point the entry at the free Gemini endpoint (local run only)
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path("entry/submission.yaml")
+          t = p.read_text()
+          t = re.sub(r"^model_api:.*$", "model_api: openai-compatible/gemini-3.1-flash-lite", t, flags=re.M)
+          if "model_base_url:" not in t:
+              t = t.replace("model_api:", "model_base_url: https://generativelanguage.googleapis.com/v1beta/openai\nmodel_api:", 1)
+          p.write_text(t)
+          print(t)
+          PY
+
+      - name: kit check on Muse 2's v4 entry
+        env:
+          MODEL_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          cd kit
+          uv run python -m kit check ../entry 2>&1 | tee /tmp/kit-check.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Dump kit logs
+        if: always()
+        run: |
+          for f in $(find "$HOME/.cache/plebench" -name '*.log' 2>/dev/null | head -12); do
+            echo "===== $f"; tail -40 "$f";
+          done
