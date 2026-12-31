@@ -45,6 +45,13 @@ jobs:
       - name: Free disk
         run: docker system df; df -h /
 
+      # The template ships 29 committed artifacts; running a 4-task subset over
+      # them makes eval/run.py refuse (missing tasks "would count 0"). Start empty.
+      - name: Start from an empty artifacts directory
+        run: |
+          find entry/artifacts -mindepth 1 -maxdepth 1 ! -name '.gitattributes' ! -name '.gitignore' -exec rm -rf {} +
+          ls -la entry/artifacts
+
       # pipefail matters: without it the tee pipeline hides a failing eval and
       # the job reports success with no results at all.
       - name: Run 4 dev tasks on ${{ matrix.model }}
