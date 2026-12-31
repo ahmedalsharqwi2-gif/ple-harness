@@ -1,0 +1,248 @@
+name: ple-devset
+
+# Runs the PLE dev set on GitHub Actions, one task per job, and merges the
+# results. The kit-check workflow stops before eval/run.py, which is why the
+# writeup had no numbers from our own harness.
+#
+# Manual only: workflow_dispatch. Nothing here runs on push.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: 'comma-separated task ids from the 29 (default: all 29). "smoke" = one task.'
+        required: false
+        default: ''
+      timeout:
+        description: 'minutes per task job, 1-330 (default 330)'
+        required: false
+        default: '330'
+
+# Two runs at once would double runner minutes and race on the same caches.
+# Queued, never cancelled: a cancelled matrix still burns the minutes it used.
+concurrency:
+  group: ple-devset-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  # The kit is pinned. An unpinned clone means the grader can change between
+  # two runs and the numbers stop being comparable.
+  KIT_REPO: https://github.com/google-research/ple.git
+  KIT_SHA: 40357c967e22240509792623c54ffd4a61e044d3
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      count: ${{ steps.m.outputs.count }}
+      timeout: ${{ steps.m.outputs.timeout }}
+    steps:
+      - id: m
+        env:
+          TASKS_IN: ${{ github.event.inputs.tasks }}
+          TIMEOUT_IN: ${{ github.event.inputs.timeout }}
+        run: |
+          set -euo pipefail
+          ALL='["backfeed-energization-reply","cooling-water-flush-plan","data-center-site-model","data-hall-device-takeoff","data-hall-mep-routing","data-hall-mep-routing-offset","division-26-specifications","emergency-spillway-check","engineers-estimate-check","eor-review-corrections","fill-compaction-acceptance","fire-solve-convergence","fire-test-validation-memo","footing-settlement-verification","foundation-strategy","frame-extension-method","heat-rejection-life-cycle-cost","landscape-sheet-revision","les-mesh-resolution","lv-cable-sizing","mv-conveyance-study","permission-to-operate-memo","pre-application-capacity-response","roof-deck-design","seismic-diaphragm-shear","shoring-design-verification","solar-supplemental-review","solar-witness-test-package","wind-diaphragm-shear"]'
+
+          # --- timeout: must be a positive integer, and GitHub's own ceiling is 360
+          T="${TIMEOUT_IN:-330}"
+          case "$T" in
+            ''|*[!0-9]*) echo "::error::timeout must be an integer, got '$T'"; exit 1 ;;
+          esac
+          if [ "$T" -lt 1 ] || [ "$T" -gt 330 ]; then
+            echo "::error::timeout must be 1-330 minutes (GitHub kills a job at 360), got $T"; exit 1
+          fi
+          echo "timeout=$T" >> "$GITHUB_OUTPUT"
+
+          # --- task selection: validated against the known 29 before it can
+          #     reach a shell, so a bad or injected value never runs.
+          if [ -z "${TASKS_IN}" ]; then
+            SEL="$ALL"
+          elif [ "${TASKS_IN}" = "smoke" ]; then
+            SEL='["data-center-site-model"]'
+          else
+            SEL=$(printf '%s' "$ALL" | jq -c --arg in "$TASKS_IN" '
+              . as $all
+              | ($in | split(",") | map(gsub("^\\s+|\\s+$";"")) | map(select(length>0)) | unique) as $want
+              | if ($want|length) == 0 then error("no task ids given")
+                else ($want - $all) as $bad
+                | if ($bad|length) > 0
+                  then error("unknown task id(s): \($bad|join(", "))")
+                  else $want end
+                end')
+          fi
+
+          echo "matrix=$(printf '%s' "$SEL" | jq -c '{task:.}')" >> "$GITHUB_OUTPUT"
+          echo "count=$(printf '%s' "$SEL" | jq 'length')" >> "$GITHUB_OUTPUT"
+          echo "Selected $(printf '%s' "$SEL" | jq 'length') task(s):"
+          printf '%s' "$SEL" | jq -r '.[]' | sed 's/^/  - /'
+
+  devset:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.timeout) }}
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: entry
+          fetch-depth: 0
+
+      - name: Checkout pinned kit
+        run: |
+          set -euo pipefail
+          git init -q kit
+          cd kit
+          git remote add origin "$KIT_REPO"
+          git fetch -q --depth 1 origin "$KIT_SHA"
+          git checkout -q FETCH_HEAD
+          echo "kit commit: $(git rev-parse HEAD)"
+
+      - name: Install uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost || true
+          df -h /
+
+      - name: Require every secret, then write the env file
+        env:
+          MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          JUDGE_BASE_URL: ${{ secrets.JUDGE_BASE_URL }}
+          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+          JUDGE_MODEL: ${{ secrets.JUDGE_MODEL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          missing=""
+          for k in MODEL_PROXY_URL MODEL_PROXY_KEY HF_TOKEN JUDGE_BASE_URL JUDGE_API_KEY JUDGE_MODEL; do
+            if [ -z "${!k:-}" ]; then missing="$missing $k"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::missing secret(s):$missing — set them in Settings > Secrets and variables > Actions"
+            exit 1
+          fi
+          : > "$RUNNER_TEMP/run.env"
+          for k in MODEL_PROXY_URL MODEL_PROXY_KEY HF_TOKEN JUDGE_BASE_URL JUDGE_API_KEY JUDGE_MODEL; do
+            printf '%s=%s\n' "$k" "${!k}" >> "$RUNNER_TEMP/run.env"
+          done
+          echo "env file written with 6 keys"
+
+      - name: Clear the template artifacts
+        # eval/run.py refuses an entry whose artifacts/ already holds the 29
+        # template task folders: it dies in validation before writing
+        # results.json. The repo ships those folders, so they go first.
+        run: |
+          rm -rf entry/artifacts
+          mkdir -p entry/artifacts
+
+      - name: Run one dev task
+        run: |
+          set -euo pipefail
+          cd kit
+          uv run python eval/run.py ../entry \
+            --tasks "${{ matrix.task }}" \
+            --trials 1 \
+            --no-export \
+            --env-file "$RUNNER_TEMP/run.env" \
+            --out "$RUNNER_TEMP/out/${{ matrix.task }}"
+
+      - name: Record which model the kit actually used
+        if: always()
+        run: |
+          grep -rho '"model[^"]*"[^,}]*' "$RUNNER_TEMP/out/${{ matrix.task }}" 2>/dev/null | sort -u | head -5 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: devset-${{ matrix.task }}
+          path: ${{ runner.temp }}/out/${{ matrix.task }}/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  collect:
+    needs: [plan, devset]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: devset-*
+          path: runs
+
+      - name: Merge, then fail if anything is missing
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, glob, os, sys
+
+          expected = json.loads(os.environ['MATRIX'])['task']
+          files = sorted(glob.glob('runs/**/results.json', recursive=True))
+          print(f'{len(files)} results.json file(s) for {len(expected)} expected task(s)')
+
+          merged, rewards, broken = {}, {}, []
+          for p in files:
+              d0 = os.path.basename(os.path.dirname(p))
+              task = d0[len('devset-'):] if d0.startswith('devset-') else d0
+              try:
+                  d = json.load(open(p))
+              except Exception as e:
+                  merged[task] = {'error': str(e)}
+                  broken.append(f'{task}: unreadable results.json ({e})')
+                  continue
+              merged[task] = d
+              r = None
+              if isinstance(d, dict):
+                  for k in ('reward', 'score', 'mean_reward'):
+                      if isinstance(d.get(k), (int, float)):
+                          r = d[k]; break
+                  if r is None and isinstance(d.get('tasks'), list) and d['tasks']:
+                      t = d['tasks'][0]
+                      for k in ('reward', 'score'):
+                          if isinstance(t.get(k), (int, float)):
+                              r = t[k]; break
+              if r is None:
+                  broken.append(f'{task}: no numeric reward in results.json')
+              else:
+                  rewards[task] = r
+
+          missing = [t for t in expected if t not in merged]
+          rows = [{'task': t, 'reward': rewards.get(t)} for t in expected]
+          json.dump(merged, open('all-results.json', 'w'), indent=2)
+          json.dump(rows, open('summary.json', 'w'), indent=2)
+
+          for r in rows:
+              mark = 'ok ' if r['reward'] is not None else 'MISS'
+              print(f"  [{mark}] {r['task']:36s} {r['reward']}")
+
+          problems = []
+          if missing:
+              problems.append(f'{len(missing)} task(s) produced no results.json: ' + ', '.join(missing))
+          if broken:
+              problems.append('task(s) with an unusable result:\n    ' + '\n    '.join(broken))
+          if problems:
+              print('\n'.join(['::error::' + p for p in problems]))
+              print('\nRefusing to report a mean over a partial run. Re-run the missing task(s) with the tasks input.')
+              sys.exit(1)
+
+          got = list(rewards.values())
+          print(f'\nmean reward over all {len(got)} tasks: {sum(got)/len(got):.6f}')
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: devset-all
+          path: |
+            all-results.json
+            summary.json
