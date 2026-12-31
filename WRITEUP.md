@@ -2,6 +2,8 @@
 
 **Repo:** https://github.com/ahmedalsharqwi2-gif/ple-harness · **Commit:** `a3ce4c1cc479fe7d9208eafc3add4765ba3b57d0` (`git rev-parse HEAD` on `main`) · **Target `model_api`:** `google-cloud/claude-opus-5-5` (set in `submission.yaml` on `main`) · **License:** Apache-2.0 (the template's license, kept as shipped)
 
+**On the model:** every kit-check log quoted below comes from a local run against a free OpenAI-compatible endpoint (`gemini-3.1-flash-lite`), because a `google-cloud/<id>` model needs a billed Vertex proxy; `submission.yaml` on `main` declares `google-cloud/claude-opus-5-5`, and that is the model the evaluator would run. The two are deliberately different, and the logs are labelled with the model that produced them.
+
 > **What the numbers are.** Every figure and number below comes from one real, committed dev-set run of 29 tasks: the run shipped inside the official template (`physical-engineerings-last-exam/submission-template`, commit `6ab05b9`, `google-cloud/claude-opus-5-5`, Pi 1.1.0). We downloaded that repository and audited its artifacts ourselves, per-task rewards, 29 trajectories, and every final message. It is not our own harness's run. Our own harness's dev-set run, the two-model comparison and the token/cost data are still being produced; where a number does not exist yet, this draft says so instead of estimating one. The one part of this writeup that is our own measured work is the engineering finding below: the kit's build, model, listen, smoke and MCP stages passing on a GitHub Actions runner.
 
 ## Headline
@@ -49,6 +51,8 @@ Gemini returns a `thought_signature` with every function call and requires it on
 Run: `github.com/ahmedalsharqwi2-gif/ple-harness/actions/runs/52859542618`. The first failing run, for contrast, is `.../runs/52858340673`.
 
 **What this cost, and what it did not.** It cost one evening of a six-day budget and it moved no dev-set score, because the dev set was produced by a harness that never hit this path (Claude through the evaluator's own proxy). That is the honest accounting: this is reliability work, not score work, and it is the reason the smoke and MCP stages pass at all. The `cancel` stage stays untested, the smoke task finishes in 2 seconds, so there is nothing left to cancel, and we say that rather than claiming a clean sweep.
+
+**What we ran, and what we did not.** Our GitHub Actions workflow runs `kit validate`, `kit artifacts`, `kit build` and `kit check`; it does **not** run `eval/run.py`, so no dev-set number in this writeup comes from our own harness. The reason is access, not effort: `eval/run.py` needs the gated Hugging Face dev set, and the token we have is refused (`GatedRepoError: HF_TOKEN cannot read it`). Until that access exists, the dev-set analysis above stays the template run's, and the two-model comparison and cost curve stay PENDING.
 
 ## 1. Insight and failure analysis (25)
 
