@@ -11,11 +11,13 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
-      # one model at a time: two jobs downloading 3360 gated files at once hit
-      # Hugging Face rate limits (HTTP 429) and both stall for ~25 minutes
+      # one job at a time: two jobs downloading 3360 gated files at once hit
+      # Hugging Face rate limits (HTTP 429) and both stall for ~25 minutes.
+      # One task per job: the 4-task run hit the 5h job limit after 2 tasks, so
+      # each task now gets a whole job budget of its own.
       max-parallel: 1
       matrix:
-        model: [DeepSeek-V4.1-Flash, Qwen4-35B-A3B]
+        task: [foundation-strategy, seismic-diaphragm-shear]
     steps:
       - name: Checkout entry
         uses: actions/checkout@v4
@@ -35,7 +37,7 @@ jobs:
 
       - name: Point the entry at this job's model (local run only)
         run: |
-          python3 - "${{ matrix.model }}" <<'PY'
+          python3 - "DeepSeek-V4.1-Flash" <<'PY'
           import re, sys, pathlib
           model = sys.argv[1]
           p = pathlib.Path("entry/submission.yaml")
@@ -62,17 +64,17 @@ jobs:
 
       # pipefail matters: without it the tee pipeline hides a failing eval and
       # the job reports success with no results at all.
-      - name: Run 4 dev tasks on ${{ matrix.model }}
+      - name: Run ${{ matrix.task }} on DeepSeek-V4.1-Flash
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           MODEL_API_KEY: ${{ secrets.TOKENLAB_API_KEY }}
-          JUDGE_MODEL: ${{ matrix.model }}
+          JUDGE_MODEL: DeepSeek-V4.1-Flash
         run: |
           set -o pipefail
           cd kit
           uv run python eval/run.py ../entry \
-            --tasks data-center-site-model,backfeed-energization-reply,foundation-strategy,seismic-diaphragm-shear \
-            2>&1 | tee /tmp/eval-${{ matrix.model }}.log
+            --tasks ${{ matrix.task }} \
+            2>&1 | tee /tmp/eval-${{ matrix.task }}.log
 
       - name: Summarise results.json
         if: always()
@@ -95,9 +97,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ple-dev-${{ matrix.model }}
+          name: ple-dev-${{ matrix.task }}
           path: |
             kit/runs/**/results.json
             entry/artifacts/results.json
-            /tmp/eval-${{ matrix.model }}.log
+            /tmp/eval-${{ matrix.task }}.log
           if-no-files-found: warn
