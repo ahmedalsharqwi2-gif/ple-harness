@@ -67,8 +67,18 @@ NOTE = (
     " container, whose working directory is {workdir}; it has no internet"
     " access. Read the whole instruction and the files it points to, put every"
     " deliverable exactly where and in the format the instruction asks, and"
-    " check what you wrote. When you are done, reply with a short summary of"
-    " what you delivered and where."
+    " check what you wrote. Only files count: the grader reads the files you"
+    " create under {workdir} and ignores your chat answer, so a task you only"
+    " describe in words scores zero. Create the files with the write tool, list"
+    " them to confirm, and only then reply with a short summary of what you"
+    " delivered and where."
+)
+# Second pass, sent only when the first pass left the container with no files.
+REPAIR = (
+    "You finished without creating a single file, and only files are graded:"
+    " a chat answer scores zero. Do the task again now and write every"
+    " deliverable to the exact path the instruction asks for inside {workdir}."
+    " Use the write tool, then list the files you created with find."
 )
 
 
@@ -176,6 +186,7 @@ class Run:
 
   def __init__(self, session: taskbridge.Session, model: str):
     self.session, self.model, self.replies = session, model, 0
+    self.input_tokens, self.output_tokens = 0, 0
 
   async def on_event(self, event: dict[str, Any]) -> None:
     """Processes a parsed JSON event from Pi, updating final message and usage.
@@ -199,11 +210,14 @@ class Run:
         )
       # input_tokens counts cached prompt tokens too
       u = message.get("usage") or {}
+      billed_in = (
+          u.get("input", 0) + u.get("cacheRead", 0) + u.get("cacheWrite", 0)
+      )
+      self.input_tokens += billed_in
+      self.output_tokens += u.get("output", 0)
       await self.session.usage(
           self.model,
-          input_tokens=u.get("input", 0)
-          + u.get("cacheRead", 0)
-          + u.get("cacheWrite", 0),
+          input_tokens=billed_in,
           output_tokens=u.get("output", 0),
           cache_read_tokens=u.get("cacheRead", 0),
       )
@@ -226,6 +240,50 @@ class Run:
       return
     if isinstance(event, dict):
       await self.on_event(event)
+
+
+async def deliverables(session: taskbridge.Session) -> list[str]:
+  """Lists the files the agent left in the task container.
+
+  Args:
+    session: Active task session.
+
+  Returns:
+    Paths of the files present in the task workdir, relative to it.
+  """
+  try:
+    result = await session.exec(
+        "find . -type f -not -path './.git/*' -not -name '.*' | head -200"
+    )
+  except Exception:  # pylint: disable=broad-except
+    return []
+  output = result.get("output") or ""
+  return [line.strip() for line in output.splitlines() if line.strip()]
+
+
+async def log_usage(session: taskbridge.Session, run: "Run") -> None:
+  """Logs the token totals of a run, and its cost when a price is configured.
+
+  Args:
+    session: Active task session.
+    run: The finished run.
+  """
+  price_in = os.environ.get("PRICE_INPUT_PER_MTOK", "")
+  price_out = os.environ.get("PRICE_OUTPUT_PER_MTOK", "")
+  line = (
+      f"pi: tokens in={run.input_tokens} out={run.output_tokens}"
+      f" total={run.input_tokens + run.output_tokens}"
+  )
+  try:
+    cost = (
+        run.input_tokens * float(price_in) / 1e6
+        + run.output_tokens * float(price_out) / 1e6
+    )
+    line += f" cost_usd={cost:.4f}"
+  except ValueError:
+    line += " cost_usd=unknown (set PRICE_INPUT_PER_MTOK and"
+    line += " PRICE_OUTPUT_PER_MTOK to price this run)"
+  await session.log(line)
 
 
 async def solve(session: taskbridge.Session) -> str:
@@ -300,6 +358,26 @@ async def solve(session: taskbridge.Session) -> str:
           stop_before_sec=STOP_BEFORE_SEC,
           log_prefix="pi: ",
       )
+      await log_usage(session, run)
+      files = await deliverables(session)
+      await session.log(f"pi: {len(files)} deliverable file(s) after the run")
+      if run.replies and not files:
+        await session.log("pi: no files, so the grader would score 0: retrying")
+        retry = Run(session, model)
+        await taskbridge.run_process(
+            argv,
+            session,
+            env=env,
+            cwd=str(work),
+            on_line=retry.on_line,
+            stdin=REPAIR.format(workdir=session.workdir).encode(),
+            stop_before_sec=STOP_BEFORE_SEC,
+            log_prefix="pi: ",
+        )
+        await log_usage(session, retry)
+        run.replies += retry.replies
+        files = await deliverables(session)
+        await session.log(f"pi: {len(files)} deliverable file(s) after retry")
   if not run.replies:
     raise RuntimeError(
         f"pi exited with {done.code} before the model answered:"
