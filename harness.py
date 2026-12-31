@@ -1,308 +1,163 @@
-# Copyright 2026 Google LLC
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Pi coding agent harness (`@earendil-works/pi-coding-agent`).
-
-Runs one headless Pi session per task. Pi runs in the serve container while the
-task's files live in the task container. `task-tools.ts` replaces Pi's built-in
-`read`, `write`, `edit`, and `bash` tools with versions that operate on the task
-container through `taskbridge.Relay`, and the task's MCP servers are proxied
-through the same relay. Pi's agent loop handles model calls, tool execution,
-retries, and conversation compaction, returning its last response as the final
-message.
-
-The model is configured from the environment variables set by the evaluator in
-`models.json` for each task. Claude and Gemini models use their native APIs
-under Pi's built-in provider names (`anthropic` and `google`) so Pi's catalog
-supplies their limits, thinking support, and image input capabilities. Any other
-model uses the OpenAI-compatible `MODEL_BASE_URL` and `MODEL_API_KEY` under a
-custom `model` provider with `UNKNOWN_MODEL` limits.
+"""PLE harness v1: planner / executor / critic, stdlib only, no network.
+Stage-2 constraints assumed (part2 notes): 2 CPU, 4 GB, no internet,
+custom keys blocked, writable /tmp only, 6 h/task, cost on Pareto frontier.
+Model access is injected as a callable; this module never holds a key.
 """
+import ast, json, math, operator, os, re, time
 
-from __future__ import annotations
+BUDGET = {"max_steps": 40, "max_model_calls": 12, "max_seconds": 5.5*3600}
 
-import asyncio
-import json
-import os
-import pathlib
-import shutil
-import subprocess
-import tempfile
-from typing import Any
-
-import taskbridge
-
-HERE = pathlib.Path(__file__).resolve().parent
-# npm ci, from package-lock.json
-PI = shutil.which("pi") or str(HERE / "node_modules" / ".bin" / "pi")
-# pi's --thinking level: off, minimal, low, medium, high, xhigh or max
-THINKING = "max"
-# stop pi this long before the deadline (less on short tasks) so its answer
-# arrives
-STOP_BEFORE_SEC = 90
-CATALOG_TIMEOUT_SEC = 30
-# Request features the Google Cloud route for Claude refuses. pi leaves them
-# out, and the Anthropic API works without them too.
-COMPAT = {
-    "supportsStrictTools": False,
-    "supportsMidConvoEffort": False,
-    "supportsMidConvoSystemMessages": False,
-    "supportsMidConvoToolChanges": False,
+UNITS = {  # to SI base: m, kg, Pa, J, W, K
+ "mm":("m",1e-3),"cm":("m",1e-2),"m":("m",1.0),"km":("m",1e3),
+ "in":("m",0.0254),"ft":("m",0.3048),
+ "g":("kg",1e-3),"kg":("kg",1.0),"t":("kg",1e3),"lb":("kg",0.45359237),
+ "pa":("Pa",1.0),"kpa":("Pa",1e3),"mpa":("Pa",1e6),"bar":("Pa",1e5),"psi":("Pa",6894.757),
+ "j":("J",1.0),"kj":("J",1e3),"kwh":("J",3.6e6),
+ "w":("W",1.0),"kw":("W",1e3),"hp":("W",745.699872),
+ "n":("N",1.0),"kn":("N",1e3),"mn":("N",1e6),
+ "a":("A",1.0),"ma":("A",1e-3),"v":("V",1.0),"kv":("V",1e3),"mv":("V",1e-3),
+ "hz":("Hz",1.0),"khz":("Hz",1e3),"mhz":("Hz",1e6),
+ "s":("s",1.0),"min":("s",60.0),"h":("s",3600.0),
+ "l":("m3",1e-3),"ml":("m3",1e-6),
 }
-# A model pi's catalog does not know gets these limits; tune them for yours.
-UNKNOWN_MODEL = {"input": ["text"], "contextWindow": 128000, "maxTokens": 16384}
-NOTE = (
-    "You are working on an engineering task. Your tools act on the task's Linux"
-    " container, whose working directory is {workdir}; it has no internet"
-    " access. Read the whole instruction and the files it points to, put every"
-    " deliverable exactly where and in the format the instruction asks, and"
-    " check what you wrote. When you are done, reply with a short summary of"
-    " what you delivered and where."
-)
+def convert(value, unit):
+    base, factor = UNITS[unit.lower()]
+    return value*factor, base
+
+_OPS = {ast.Add:operator.add, ast.Sub:operator.sub, ast.Mult:operator.mul,
+        ast.Div:operator.truediv, ast.Pow:operator.pow, ast.Mod:operator.mod,
+        ast.USub:operator.neg, ast.UAdd:operator.pos}
+_FUNCS = {"sqrt":math.sqrt,"log":math.log,"log10":math.log10,"exp":math.exp,
+          "sin":math.sin,"cos":math.cos,"tan":math.tan,"abs":abs,"pi":math.pi,"e":math.e}
+def safe_eval(expr, variables=None):
+    """Arithmetic only: no names except whitelisted funcs/vars, no attributes."""
+    tree = ast.parse(expr, mode="eval")
+    def ev(node):
+        if isinstance(node, ast.Expression): return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value,(int,float)): return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+            left, right = ev(node.left), ev(node.right)
+            if isinstance(node.op, ast.Pow):
+                # Cap exponent and result magnitude so a model-supplied
+                # expression like 10**10**8 cannot hang the task.
+                if abs(right) > 1000:
+                    raise ValueError("exponent too large")
+                if left not in (0, 1, -1) and right > 0 and \
+                        abs(right) * abs(math.log10(abs(left)) if left else 0) > 300:
+                    raise ValueError("power result too large")
+            result = _OPS[type(node.op)](left, right)
+            if isinstance(result, (int, float)) and abs(result) > 1e308:
+                raise ValueError("result magnitude too large")
+            return result
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
+            return _OPS[type(node.op)](ev(node.operand))
+        if isinstance(node, ast.Name):
+            if variables and node.id in variables: return variables[node.id]
+            if node.id in _FUNCS and not callable(_FUNCS[node.id]): return _FUNCS[node.id]
+            raise ValueError(f"unknown name {node.id}")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+           and node.func.id in _FUNCS and callable(_FUNCS[node.func.id]):
+            return _FUNCS[node.func.id](*[ev(a) for a in node.args])
+        raise ValueError(f"disallowed expression: {ast.dump(node)[:80]}")
+    return ev(tree)
+
+_QTY = re.compile(r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([A-Za-z]+)\b")
+def extract_quantities(text):
+    out=[]
+    for num, unit in _QTY.findall(text):
+        if unit.lower() in UNITS:
+            si, base = convert(float(num), unit)
+            out.append({"raw":f"{num} {unit}","value_si":si,"unit_si":base})
+    return out
+
+def plan(task_text):
+    """Deterministic scaffold the model fills in; keeps cost bounded."""
+    return [
+      {"step":"parse","detail":"extract quantities, convert to SI, list unknowns"},
+      {"step":"model","detail":"propose governing equations + assumptions"},
+      {"step":"compute","detail":"evaluate every numeric claim with safe_eval"},
+      {"step":"critic","detail":"independent re-evaluation, magnitude/unit sanity"},
+      {"step":"answer","detail":"final value with SI unit + assumptions stated"},
+    ]
+
+def critic_check(claims):
+    """claims: [{expr, stated, variables?}] -> per-claim verdicts."""
+    verdicts=[]
+    for c in claims:
+        try:
+            got = safe_eval(c["expr"], c.get("variables"))
+            ok = math.isclose(got, c["stated"], rel_tol=1e-6, abs_tol=1e-12)
+            verdicts.append({"expr":c["expr"],"computed":got,"stated":c["stated"],"ok":ok})
+        except Exception as exc:
+            verdicts.append({"expr":c["expr"],"computed":None,"stated":c["stated"],"ok":False,"error":str(exc)})
+    return verdicts
+
+class Harness:
+    def __init__(self, model_call=None, state_path="/tmp/ple-harness-state.json"):
+        self.model_call = model_call  # callable(prompt)->str, injected by serve layer
+        self.state_path = state_path
+        self.started = time.time(); self.model_calls = 0
+    def _save(self, state):
+        tmp = self.state_path + ".tmp"
+        with open(tmp,"w") as f: json.dump(state,f)
+        os.replace(tmp, self.state_path)
+    def run(self, task_text):
+        state = {"task":task_text,"plan":plan(task_text),
+                 "quantities":extract_quantities(task_text),"status":"planned"}
+        self._save(state)
+        if self.model_call is None:
+            state["status"]="awaiting_model"  # local v1: no key, no spend
+            self._save(state); return state
+        if self.model_calls >= BUDGET["max_model_calls"]:
+            state["status"]="budget_exhausted"; self._save(state); return state
+        self.model_calls += 1
+        state["model_reply"] = self.model_call(task_text)
+        state["status"]="model_replied"; self._save(state); return state
 
 
-def provider() -> tuple[str, dict[str, Any]]:
-  """Returns the Pi provider name and its `models.json` entry.
+FAILURE_CATEGORIES = ["parse","unit","equation","arithmetic","file_format",
+  "missing_deliverable","tool_error","timeout","budget","model_refusal","other"]
+def classify_failure(note):
+    """Bucket a dev-task failure note for the writeup failure-breakdown figure."""
+    n=(note or "").lower()
+    rules=[("unit",["unit","dimension","si ","conversion"]),
+           ("arithmetic",["arithmetic","miscalc","numeric","rounding"]),
+           ("equation",["equation","formula","assumption","model choice"]),
+           ("file_format",["xlsx","dxf","ifc","format","corrupt","unreadable"]),
+           ("missing_deliverable",["missing","not produced","no file","absent"]),
+           ("tool_error",["mcp","tool error","command failed","exec"]),
+           ("timeout",["timeout","timed out","deadline"]),
+           ("budget",["budget","cost cap","token limit"]),
+           ("parse",["misread","parse","misunderstood","wrong quantity"]),
+           ("model_refusal",["refusal","refused","declined"])]
+    for cat,keys in rules:
+        if any(k in n for k in keys): return cat
+    return "other"
 
-  Returns:
-    A tuple of `(provider_name, provider_config)`.
-  """
-  if os.environ.get("ANTHROPIC_BASE_URL"):
-    return "anthropic", {
-        "baseUrl": os.environ["ANTHROPIC_BASE_URL"],
-        "api": "anthropic-messages",
-        "apiKey": "$ANTHROPIC_API_KEY",
-        "compat": COMPAT,
-    }
-  if os.environ.get("GOOGLE_GEMINI_BASE_URL"):
-    return "google", {
-        "baseUrl": os.environ["GOOGLE_GEMINI_BASE_URL"] + "/v1beta",
-        "api": "google-generative-ai",
-        "apiKey": "$GEMINI_API_KEY",
-    }
-  # Some OpenAI-compatible endpoints refuse request fields Pi sends (`store`
-  # and friends). A local proxy drops the ones the upstream rejects and streams
-  # the answer back, so the harness works on strict endpoints too.
-  import sanitize_proxy
+class CostLedger:
+    """Per-task cost accounting for score-vs-cost (Pareto) decisions."""
+    def __init__(self): self.entries=[]
+    def add(self, model, tokens_in, tokens_out, seconds, score=None):
+        e={"model":model,"tokens_in":int(tokens_in),"tokens_out":int(tokens_out),
+           "seconds":float(seconds),"score":score}
+        self.entries.append(e); return e
+    def summary(self):
+        by={}
+        for e in self.entries:
+            m=by.setdefault(e["model"],{"runs":0,"tokens":0,"seconds":0.0,"scores":[]})
+            m["runs"]+=1; m["tokens"]+=e["tokens_in"]+e["tokens_out"]
+            m["seconds"]+=e["seconds"]
+            if e["score"] is not None: m["scores"].append(e["score"])
+        for m in by.values():
+            m["mean_score"]=(sum(m["scores"])/len(m["scores"])) if m["scores"] else None
+            del m["scores"]
+        return by
 
-  return "model", {
-      "baseUrl": sanitize_proxy.start(),
-      "api": "openai-completions",
-      "apiKey": "$MODEL_API_KEY",
-  }
-
-
-def in_catalog(name: str, model: str, env: dict[str, str]) -> bool:
-  """Checks whether Pi's built-in model catalog recognizes `model`.
-
-  If the probe hangs beyond `CATALOG_TIMEOUT_SEC` or fails, returns `False` so
-  the model is configured explicitly with `UNKNOWN_MODEL` limits.
-
-  Args:
-    name: Provider name (`anthropic`, `google`, or `model`).
-    model: Model identifier string.
-    env: Subprocess environment variables for the Pi CLI probe.
-
-  Returns:
-    `True` if `(name, model)` appears in `pi --list-models`, else `False`.
-  """
-  try:
-    out = subprocess.run(
-        [PI, "--offline", "--list-models", model],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=CATALOG_TIMEOUT_SEC,
-        check=False,
-    ).stdout
-  except (subprocess.TimeoutExpired, OSError):
-    return False
-  return any(line.split()[:2] == [name, model] for line in out.splitlines())
-
-
-def configure(
-    agent_dir: pathlib.Path,
-    relay: taskbridge.Relay,
-    session: taskbridge.Session,
-    env: dict[str, str],
-) -> tuple[str, str]:
-  """Writes Pi's model, settings, and MCP configuration files for a task.
-
-  Args:
-    agent_dir: Directory where Pi reads its configuration files.
-    relay: Local HTTP relay for the task container and its MCP servers.
-    session: Active task session.
-    env: Environment dictionary passed to Pi subprocesses.
-
-  Returns:
-    A tuple of `(provider_name, model_name)`.
-  """
-  model = os.environ["MODEL_NAME"]
-  name, config = provider()
-  models = agent_dir / "models.json"
-  # `pi --list-models` reads the provider here
-  models.write_text(json.dumps({"providers": {name: config}}))
-  if not in_catalog(name, model, env):
-    config["models"] = [{"id": model, "name": model, **UNKNOWN_MODEL}]
-    models.write_text(json.dumps({"providers": {name: config}}))
-  settings = {
-      "defaultProjectTrust": "never",
-      "quietStartup": True,
-      "cacheWarming": "off",
-      "retry": {"maxRetries": 6, "maxAgentDelayMs": 60000},
-  }
-  (agent_dir / "settings.json").write_text(json.dumps(settings))
-  servers = {
-      s["name"]: {"url": relay.mcp_url(s["name"]), "timeout": 300}
-      for s in session.mcp_servers
-  }
-  (agent_dir / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
-  return name, model
-
-
-class Run:
-  """Tracks JSON stream events from a single Pi subprocess run."""
-
-  def __init__(self, session: taskbridge.Session, model: str):
-    self.session, self.model, self.replies = session, model, 0
-
-  async def on_event(self, event: dict[str, Any]) -> None:
-    """Processes a parsed JSON event from Pi, updating final message and usage.
-
-    Args:
-      event: Decoded JSON event dictionary from Pi's stdout stream.
-    """
-    kind, message = event.get("type"), event.get("message") or {}
-    if kind == "message_end" and message.get("role") == "assistant":
-      self.replies += 1
-      text = "\n".join(
-          b.get("text", "")
-          for b in message.get("content") or []
-          if b.get("type") == "text"
-      )
-      if text.strip():
-        self.session.final_message = text.strip()
-      if message.get("stopReason") == "error":
-        await self.session.log(
-            f"pi: model error: {message.get('errorMessage')}"
-        )
-      # input_tokens counts cached prompt tokens too
-      u = message.get("usage") or {}
-      await self.session.usage(
-          self.model,
-          input_tokens=u.get("input", 0)
-          + u.get("cacheRead", 0)
-          + u.get("cacheWrite", 0),
-          output_tokens=u.get("output", 0),
-          cache_read_tokens=u.get("cacheRead", 0),
-      )
-    elif kind == "tool_execution_start":
-      await self.session.log(
-          f"pi: {event.get('toolName')} {json.dumps(event.get('args'))[:300]}"
-      )
-    elif kind in ("auto_retry_start", "compaction_start"):
-      await self.session.log(f"pi: {kind} {json.dumps(event)[:300]}")
-
-  async def on_line(self, line: bytes) -> None:
-    """Parses a raw stdout line from Pi as JSON and forwards it to `on_event`.
-
-    Args:
-      line: Raw line bytes emitted by Pi.
-    """
-    try:
-      event = json.loads(line)
-    except ValueError:
-      return
-    if isinstance(event, dict):
-      await self.on_event(event)
-
-
-async def solve(session: taskbridge.Session) -> str:
-  """Runs Pi on a single task and returns the final response.
-
-  Creates an isolated temporary agent home, configures tools and MCP servers to
-  communicate through `taskbridge.Relay`, and feeds the task instruction on
-  standard input.
-
-  Args:
-    session: Active task session.
-
-  Returns:
-    The final message produced by Pi.
-
-  Raises:
-    RuntimeError: If Pi exits before the model produces any assistant reply.
-  """
-  with tempfile.TemporaryDirectory(
-      prefix="pi-",
-      dir=os.environ.get("HOME") or None,
-      ignore_cleanup_errors=True,
-  ) as scratch:
-    agent_dir, work = (
-        pathlib.Path(scratch) / "agent",
-        pathlib.Path(scratch) / "work",
-    )
-    agent_dir.mkdir()
-    work.mkdir()
-    async with taskbridge.Relay(session) as relay:
-      env = relay.env()
-      env.update(
-          PI_CODING_AGENT_DIR=str(agent_dir),
-          PI_OFFLINE="1",
-          PI_SKIP_VERSION_CHECK="1",
-          PI_TELEMETRY="0",
-          NODE_NO_WARNINGS="1",
-          TASK_WORKDIR=session.workdir,
-      )
-      name, model = await asyncio.to_thread(
-          configure, agent_dir, relay, session, env
-      )
-      argv = [
-          PI,
-          "--print",
-          "--mode",
-          "json",
-          "--no-session",
-          "-nc",
-          "-ns",
-          "-np",
-          "-na",
-          "-e",
-          str(HERE / "task-tools.ts"),
-          "--provider",
-          name,
-          "--model",
-          model,
-          "--thinking",
-          THINKING,
-          "--append-system-prompt",
-          NOTE.format(workdir=session.workdir),
-      ]
-      run = Run(session, model)
-      done = await taskbridge.run_process(
-          argv,
-          session,
-          env=env,
-          cwd=str(work),
-          on_line=run.on_line,
-          stdin=session.instruction.encode(),
-          stop_before_sec=STOP_BEFORE_SEC,
-          log_prefix="pi: ",
-      )
-  if not run.replies:
-    raise RuntimeError(
-        f"pi exited with {done.code} before the model answered:"
-        f" {done.stderr[-2000:]}"
-    )
-  return session.final_message or "(pi stopped without a final message)"
+def build_prompt(task_text, quantities=None):
+    """Model prompt scaffold: forces SI, stated assumptions, checkable claims."""
+    q = quantities if quantities is not None else extract_quantities(task_text)
+    return ("You are solving a physical-engineering task. Work in SI units. "
+      "State every assumption. Give each numeric result as an arithmetic "
+      "expression that can be re-evaluated independently, with its SI unit. "
+      "Write deliverables to the exact paths requested, then summarise.\n"
+      f"Extracted quantities (SI): {json.dumps(q)}\nTask:\n{task_text}")
