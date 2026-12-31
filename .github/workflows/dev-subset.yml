@@ -11,6 +11,9 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
+      # one model at a time: two jobs downloading 3360 gated files at once hit
+      # Hugging Face rate limits (HTTP 429) and both stall for ~25 minutes
+      max-parallel: 1
       matrix:
         model: [DeepSeek-V4.1-Flash, Qwen4-35B-A3B]
     steps:
