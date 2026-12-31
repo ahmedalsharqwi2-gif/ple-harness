@@ -69,8 +69,8 @@ jobs:
       - name: Summarise results.json
         if: always()
         run: |
-          echo "===== results.json"
-          cat entry/artifacts/results.json 2>/dev/null || echo "NO results.json"
+          echo "===== results.json (run dir)"
+          cat kit/runs/*/results.json 2>/dev/null || echo "NO results.json in kit/runs"
           echo "===== artifact manifest"
           python3 - <<'PY'
           import json, pathlib
@@ -89,6 +89,7 @@ jobs:
         with:
           name: ple-dev-${{ matrix.model }}
           path: |
+            kit/runs/**/results.json
             entry/artifacts/results.json
             /tmp/eval-${{ matrix.model }}.log
           if-no-files-found: warn
