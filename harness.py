@@ -39,6 +39,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 from typing import Any
 
 import taskbridge
@@ -51,6 +52,11 @@ THINKING = "max"
 # stop pi this long before the deadline (less on short tasks) so its answer
 # arrives
 STOP_BEFORE_SEC = 90
+# The competition gives each attempt six hours. Our CI job's ceiling is five, so
+# an agent that keeps working is cut off before the kit can grade anything.
+# AGENT_BUDGET_SEC shortens this attempt's deadline to fit the job; 0 keeps the
+# competition's own timeout.
+AGENT_BUDGET_SEC = float(os.environ.get("AGENT_BUDGET_SEC", "0") or 0)
 CATALOG_TIMEOUT_SEC = 30
 # Request features the Google Cloud route for Claude refuses. pi leaves them
 # out, and the Anthropic API works without them too.
@@ -67,8 +73,16 @@ NOTE = (
     " container, whose working directory is {workdir}; it has no internet"
     " access. Read the whole instruction and the files it points to, put every"
     " deliverable exactly where and in the format the instruction asks, and"
-    " check what you wrote. When you are done, reply with a short summary of"
-    " what you delivered and where."
+    " check what you wrote. A deliverable is a real file at the exact path the"
+    " instruction names, not a description of one: a final message alone scores"
+    " zero. When you are done, reply with a short summary of what you"
+    " delivered and where."
+)
+# Second pass, used only when the first pass left nothing under files/.
+RETRY_NOTE = (
+    " IMPORTANT: your previous pass wrote no new file anywhere in the project,"
+    " so the grader would read nothing. Write the deliverable now as a real"
+    " file at the exact path the instruction names, then state that path."
 )
 
 
@@ -228,6 +242,72 @@ class Run:
       await self.on_event(event)
 
 
+async def _pi_run(argv, session, env, work, run) -> Any:
+  """Runs one Pi subprocess pass over the task.
+
+  Args:
+    argv: Argument vector for Pi.
+    session: Active task session.
+    env: Environment for the subprocess.
+    work: Working directory for the subprocess.
+    run: `Run` collecting this pass's events.
+
+  Returns:
+    The finished process record.
+  """
+  return await taskbridge.run_process(
+      argv,
+      session,
+      env=env,
+      cwd=str(work),
+      on_line=run.on_line,
+      stdin=session.instruction.encode(),
+      stop_before_sec=STOP_BEFORE_SEC,
+      log_prefix="pi: ",
+  )
+
+
+async def _marker(session: taskbridge.Session) -> str:
+  """Creates a timestamp marker in the task container and returns its path.
+
+  Args:
+    session: Active task session.
+
+  Returns:
+    The marker's path, or an empty string when it could not be created.
+  """
+  path = "/tmp/.ple-pass-marker"
+  try:
+    await session.exec(f"touch {path}")
+  except Exception:  # noqa: BLE001 - a failed probe must not fail the task
+    return ""
+  return path
+
+
+async def _deliverable_present(session: taskbridge.Session, marker: str) -> bool:
+  """Reports whether the pass wrote any new file inside the project.
+
+  Each task declares its own deliverable paths, so this does not guess one: it
+  asks the container for files newer than the pass marker.
+
+  Args:
+    session: Active task session.
+    marker: Marker path from `_marker`, or "" when it could not be created.
+
+  Returns:
+    True when at least one new file exists, or when the check itself failed.
+  """
+  if not marker:
+    return True
+  try:
+    result = await session.exec(
+        f"find {session.workdir} -type f -newer {marker} 2>/dev/null | head -5"
+    )
+  except Exception:  # noqa: BLE001 - a failed probe must not fail the task
+    return True
+  return bool((result.get("output") or "").strip())
+
+
 async def solve(session: taskbridge.Session) -> str:
   """Runs Pi on a single task and returns the final response.
 
@@ -244,6 +324,10 @@ async def solve(session: taskbridge.Session) -> str:
   Raises:
     RuntimeError: If Pi exits before the model produces any assistant reply.
   """
+  if AGENT_BUDGET_SEC > 0:
+    cap = time.monotonic() + AGENT_BUDGET_SEC
+    if session.deadline is None or session.deadline > cap:
+      session.deadline = cap
   with tempfile.TemporaryDirectory(
       prefix="pi-",
       dir=os.environ.get("HOME") or None,
@@ -290,16 +374,16 @@ async def solve(session: taskbridge.Session) -> str:
           NOTE.format(workdir=session.workdir),
       ]
       run = Run(session, model)
-      done = await taskbridge.run_process(
-          argv,
-          session,
-          env=env,
-          cwd=str(work),
-          on_line=run.on_line,
-          stdin=session.instruction.encode(),
-          stop_before_sec=STOP_BEFORE_SEC,
-          log_prefix="pi: ",
-      )
+      marker = await _marker(session)
+      done = await _pi_run(argv, session, env, work, run)
+      if not await _deliverable_present(session, marker):
+        await session.log(
+            "pi: no new file in the project after the first pass; second pass"
+            " asking for the deliverable"
+        )
+        retry = list(argv)
+        retry[-1] = retry[-1] + RETRY_NOTE
+        done = await _pi_run(retry, session, env, work, run)
   if not run.replies:
     raise RuntimeError(
         f"pi exited with {done.code} before the model answered:"
