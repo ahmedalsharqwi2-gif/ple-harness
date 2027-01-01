@@ -39,6 +39,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 from typing import Any
 
 import taskbridge
@@ -51,6 +52,11 @@ THINKING = "max"
 # stop pi this long before the deadline (less on short tasks) so its answer
 # arrives
 STOP_BEFORE_SEC = 90
+# The competition gives each attempt six hours. Our CI job's ceiling is five, so
+# an agent that keeps working is cut off before the kit can grade anything.
+# AGENT_BUDGET_SEC shortens this attempt's deadline to fit the job; 0 keeps the
+# competition's own timeout.
+AGENT_BUDGET_SEC = float(os.environ.get("AGENT_BUDGET_SEC", "0") or 0)
 CATALOG_TIMEOUT_SEC = 30
 # Request features the Google Cloud route for Claude refuses. pi leaves them
 # out, and the Anthropic API works without them too.
@@ -318,6 +324,10 @@ async def solve(session: taskbridge.Session) -> str:
   Raises:
     RuntimeError: If Pi exits before the model produces any assistant reply.
   """
+  if AGENT_BUDGET_SEC > 0:
+    cap = time.monotonic() + AGENT_BUDGET_SEC
+    if session.deadline is None or session.deadline > cap:
+      session.deadline = cap
   with tempfile.TemporaryDirectory(
       prefix="pi-",
       dir=os.environ.get("HOME") or None,
