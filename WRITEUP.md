@@ -100,7 +100,7 @@ Two families now have numbers on the same four dev tasks. Claude Opus 5.5 is the
 | seismic-diaphragm-shear | 0.316 | 0.000 |
 | mean, all 29 dev tasks | 0.491 | not run |
 
-**The order flips task by task, and the model is not the only variable.** Claude wins where a machine the agent cannot see checks the deliverable; DeepSeek wins the rubric-judged one. The Claude run used the competition defaults (six hours per attempt, three attempts) and ours used one attempt and a 3.5-hour budget, so part of the two zeros is budget rather than model. The harness change that helped both is the hard agent budget: a run gets graded before the job dies. The public comparison set is thin, one participant repository (`aeiwz/ple-harness`) with a `gemini-3.8-flash` run on a single dev task.
+**The order flips task by task, and the model is not the only variable.** Claude wins where a machine the agent cannot see checks the deliverable; DeepSeek wins the rubric-judged one. The Claude run used the competition defaults (six hours per attempt, three attempts) and ours used one attempt and a 3.5-hour budget, so part of the two zeros is budget rather than model. Which of our harness changes help every model is not something we can claim without the ablation in section 1. The public comparison set is thin, one participant repository (`aeiwz/ple-harness`) with a `gemini-3.8-flash` run on a single dev task.
 
 ## 4. Efficiency and scaling (20)
 
