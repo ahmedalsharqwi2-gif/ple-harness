@@ -8,16 +8,17 @@ on:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       # one job at a time: two jobs downloading 3360 gated files at once hit
       # Hugging Face rate limits (HTTP 429) and both stall for ~25 minutes.
       # One task per job: the 4-task run hit the 5h job limit after 2 tasks, so
-      # each task now gets a whole job budget of its own.
+      # each task now gets a whole job budget of its own. seismic-diaphragm-shear
+      # is the one task still unmeasured.
       max-parallel: 1
       matrix:
-        task: [foundation-strategy, seismic-diaphragm-shear]
+        task: [seismic-diaphragm-shear]
     steps:
       - name: Checkout entry
         uses: actions/checkout@v4
@@ -69,11 +70,15 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           MODEL_API_KEY: ${{ secrets.TOKENLAB_API_KEY }}
           JUDGE_MODEL: DeepSeek-V4.1-Flash
+          # the competition's per-attempt timeout is 6h and the kit retries a
+          # failing task 3 times; neither fits a 5h job, so cap this attempt.
+          AGENT_BUDGET_SEC: "12600"
         run: |
           set -o pipefail
           cd kit
           uv run python eval/run.py ../entry \
             --tasks ${{ matrix.task }} \
+            --attempts 1 \
             2>&1 | tee /tmp/eval-${{ matrix.task }}.log
 
       - name: Summarise results.json
