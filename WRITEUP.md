@@ -6,13 +6,25 @@
 
 > **What the numbers are.** Two runs, both real. The 29-task analysis comes from the run shipped in the official template (commit `6ab05b9`, `claude-opus-5-5`, Pi 1.1.0), audited task by task. The four-task table and the cost figure are our own harness's run; run ids are given with them. Nothing below is a projection.
 
+## What the kit says about these artifacts
+
+`kit artifacts` on this commit exits 0: the server would accept the artifacts with warnings allowed. It reports 28 of 29 dev tasks usable and one empty, and it prints two warnings, quoted here exactly as the kit prints them:
+
+> made with another version of the dev set: run the dev set again with the competition repository's current eval/dev_set.yaml
+
+> the harness changed after these artifacts were made (changed since the run: .github/workflows/dev-subset.yml, .github/workflows/kit-check-local.yml, .github/workflows/kit-check.yml, WRITEUP.md, docs/fig-architecture.png and 7 more): the reproduction run checks whether this harness gets similar scores
+
+The second warning is not only about `harness.py`. The provenance digest covers every tracked file except `artifacts/`, so it names the workflows, the figures and this writeup as well: any commit made after the run triggers it.
+
+The one empty task is `foundation-strategy`. Its artifacts hold no file under `files/`, and that task's grader reads nothing else, so nothing in that folder can be graded. That is why the count is 28 of 29 and not 29 of 29.
+
 ## Headline
 
 On the 29 public dev tasks the run scored 0.491 on average: 2 perfect, 14 below 0.5, and 4 of those at exactly zero. Three findings survived checking.
 
 **Effort did not predict score.** The four zero-score runs used 22 to 160 agent steps; the two perfect runs used 39 and 69. The three longest runs in the whole set (160, 151, 137 steps) scored 0.0, 0.383 and 0.349.
 
-**The agent's own verification claims carried no signal.** Fourteen of the 29 final messages disclose a self-built checker ("my own checks pass", "the validator I wrote", "no official checker was available"). Their mean reward was 0.484. The fifteen that make no such claim averaged 0.498. We expected the opposite, and we report the null result rather than the story we wanted.
+**We could not test the agent's own verification claims.** We wanted to compare runs whose final message discloses a self-built checker against runs that do not, but the disclosure is not a stable category: hand-classifying the 29 final messages gave different counts and different means under different reasonable readings, so we report no result there rather than a number we cannot reproduce.
 
 **Every 0.0 has a mechanical cause, and none of them is "the model was not smart enough".** Two runs produced a complete, self-validated IFC4 model and scored zero; one stopped inside a tool call; one never wrote a deliverable at all.
 
@@ -38,7 +50,7 @@ The harness connected, the model answered a one-line prompt, and the first real 
 
 Gemini returns a `thought_signature` with every function call and requires it on the next turn; Pi drops it, so every second tool call fails.
 
-**The fix** is 175 lines of stdlib in `sanitize_proxy.py` (verified: `wc -l` on `main` = 175): a local proxy inside the serve container that strips the refused fields and keeps the signatures, re-attaching each one to the assistant tool call it belongs to. It adapts rather than hard-coding one field list: on a 400 naming an unknown field, it removes that field and retries.
+**The fix** is 188 lines of stdlib in `sanitize_proxy.py` (verified: `wc -l` on `main` = 188): a local proxy inside the serve container that strips the refused fields and keeps the signatures, re-attaching each one to the assistant tool call it belongs to. It adapts rather than hard-coding one field list: on a 400 naming an unknown field, it removes that field and retries.
 
 **Measured result** after the fix, from the kit's own output on a GitHub Actions runner:
 ```
@@ -74,7 +86,7 @@ The four zeros, by cause:
 2. `solar-witness-test-package` (0.0, 22 steps) ends its final message with "Now the case tracking in OpenProject. Let me check API access." The run stopped mid-tool-call and delivered nothing.
 3. `foundation-strategy` (0.0, 73 steps) wrote no file at all; its final message is the literal string "[tool call]". `kit artifacts` refuses it: "nothing this task's grader reads".
 
-**The idea that failed.** Our working hypothesis was that disclosing a self-built verifier marks the runs that fail. It does not: 0.484 against 0.498 across 14 and 15 tasks. What the two IFC4 zeros do show is narrower: when the deliverable is a machine-checked binary format, an agent's reimplementation of the acceptance rules can pass while the artifact fails, and the agent has no way to tell. On table-and-formula tasks the same habit was harmless, because the checker the agent wrote was the same arithmetic the grader runs.
+**The idea that failed.** Our working hypothesis was that disclosing a self-built verifier marks the runs that fail. We could not put a number on it (the disclosure is not a stable category across readings), so it stays a hypothesis. What the two IFC4 zeros do show is narrower: when the deliverable is a machine-checked binary format, an agent's reimplementation of the acceptance rules can pass while the artifact fails, and the agent has no way to tell. On table-and-formula tasks the same habit was harmless, because the checker the agent wrote was the same arithmetic the grader runs.
 
 **Ablations: PENDING.** No controlled A/B exists yet. The first one planned re-derives each deliverable from the source documents on the four zero tasks and four mid-range tasks, everything else held fixed. Until it runs, the paragraph above is a reading of four cases, not a measured effect.
 
