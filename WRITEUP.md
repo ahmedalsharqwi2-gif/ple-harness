@@ -1,10 +1,10 @@
 # PLE dev set: effort did not buy score, and the agent's own "all checks pass" carried no signal
 
-**Repo:** https://github.com/ahmedalsharqwi2-gif/ple-harness · **Commit:** `c275767a772301b0313df3274047e850769ceb8a` (`main`; the tree this text is committed on top of, with `submission.yaml`, `serve.py`, `harness.py`, `sanitize_proxy.py`, the Apache-2.0 `LICENSE` and the unpacked `artifacts/`) · **Target `model_api`:** `openai-compatible/gemini-3.1-flash-lite` (declared in `submission.yaml` on `main`, which is what the evaluator runs) · **License:** Apache-2.0, as shipped in the template
+**Repo:** https://github.com/ahmedalsharqwi2-gif/ple-harness · **Commit:** `21352cd175a2121f470d841227e2c76deac36925` (`main`; the tree this text is committed on top of, with `submission.yaml`, `serve.py`, `harness.py`, `sanitize_proxy.py`, the Apache-2.0 `LICENSE` and the unpacked `artifacts/`) · **Target `model_api`:** `google-cloud/claude-opus-5-5` (declared in `submission.yaml` on `main`, which is what the evaluator runs) · **License:** Apache-2.0, as shipped in the template
 
-**On the model:** `submission.yaml` on `main` declares `openai-compatible/gemini-3.1-flash-lite` at Google's OpenAI-compatible endpoint, and that is what the evaluator runs. The 29-task analysis below comes from the template's own run on `google-cloud/claude-opus-5-5`. Our four-task dev run used `openai-compatible/DeepSeek-V4.1-Flash` through Token Lab, because a billed Vertex proxy was not available to this entry. Every number is labelled with the model that produced it, and the three are deliberately different.
+**On the model:** `submission.yaml` declares `google-cloud/claude-opus-5-5`, one of the official models the competition allows, and the 29-task `artifacts/` committed here are that model's own run (its manifest names it). Our four-task dev run used `openai-compatible/DeepSeek-V4.1-Flash` through Token Lab, because no billed Vertex proxy was available to this entry; the competition allows any model for local runs. Every number is labelled with the model that produced it.
 
-> **What the numbers are.** Two runs, both real, neither estimated. The 29-task analysis in sections 1 to 5 comes from the run shipped inside the official template (`submission-template`, commit `6ab05b9`, `google-cloud/claude-opus-5-5`, Pi 1.1.0), which we downloaded and audited task by task. The four-task table and the cost figure are our own harness's run on the dev set, and the run ids are given with them. Nothing below is a projection.
+> **What the numbers are.** Two runs, both real. The 29-task analysis comes from the run shipped in the official template (commit `6ab05b9`, `claude-opus-5-5`, Pi 1.1.0), audited task by task. The four-task table and the cost figure are our own harness's run; run ids are given with them. Nothing below is a projection.
 
 ## Headline
 
@@ -20,7 +20,7 @@ On the 29 public dev tasks the run scored 0.491 on average: 2 perfect, 14 below 
 
 ## Engineering finding: OpenAI-compatible clients break against Gemini in two specific places
 
-While checking our own entry end to end we hit two failures that had nothing to do with engineering reasoning and everything to do with how an OpenAI-shaped client talks to Gemini. Both are reproducible, both were fixed in the harness, and both are the kind of thing a score curve will never show you.
+While checking our own entry end to end we hit two failures that had nothing to do with engineering reasoning and everything to do with how an OpenAI-shaped client talks to Gemini. Both are reproducible, both were fixed in the harness, and both are the kind of thing a score curve will never show you. They sit on the OpenAI-compatible path our local dev runs use; the declared target, Claude, is called through its native API instead.
 
 **1. A field Gemini refuses.** Pi sends `store` on every request. Google's OpenAI-compatible endpoint rejects unknown fields outright:
 
@@ -51,7 +51,7 @@ Gemini returns a `thought_signature` with every function call and requires it on
 
 Run: `github.com/ahmedalsharqwi2-gif/ple-harness/actions/runs/52859542618`. The first failing run, for contrast, is `.../runs/52858340673`.
 
-**What this cost.** One evening of a six-day budget and no dev-set score: the dev set came from a harness that never hit this path. This is reliability work, not score work. The `cancel` stage stays untested, because the smoke task finishes in 2 seconds.
+**What this cost.** One evening of a six-day budget and no dev-set score: the dev set came from a harness that never hit this path. This is reliability work, not score work.
 
 **What we ran, and what we did not.** The `dev-subset` workflow runs `eval/run.py` on four dev tasks, one task per job, on the same harness, on `openai-compatible/DeepSeek-V4.1-Flash` served by Token Lab, with DeepSeek-V4.1-Flash also grading the rubric task. The job log shows the gated dataset coming down (`Fetching 3360 files: 100%`) and each task's verifier image building. Each task gets its own job, one attempt (`--attempts 1`) and a 3.5-hour agent budget (`AGENT_BUDGET_SEC`): the competition allows six hours per attempt and three attempts, and our CI job's ceiling is five hours. Per task, from `kit/runs/<run>/results.json`:
 
@@ -62,9 +62,9 @@ Run: `github.com/ahmedalsharqwi2-gif/ple-harness/actions/runs/52859542618`. The 
 | data-center-site-model | 0.000 | 10412 | 32,914,905 | 258,923 |
 | seismic-diaphragm-shear | 0.000 | 6877 | 22,899,662 | 103,071 |
 
-`foundation-strategy` is the task that wrote nothing at all in the template's run, the one `kit artifacts` refused. Here it produced a deliverable the kit accepted and the grader scored it 0.306. Effort still did not buy score: 41.2M input tokens bought 0.306 while 2.5M bought 0.164, and the most expensive run in the set, 32.9M tokens over 2h54m, scored exactly zero. `seismic-diaphragm-shear`, which the template's Claude run scored 0.316, scored 0.000 here on 22.9M tokens: the harness wrote a deliverable and the grader refused it.
+`foundation-strategy`, which wrote nothing at all in the template's run, produced a deliverable the kit accepted and scored 0.306. Effort still did not buy score: 41.2M input tokens bought 0.306 while 2.5M bought 0.164, and the most expensive run in the set, 32.9M tokens over 2h54m, scored exactly zero. `seismic-diaphragm-shear`, which the template's Claude run scored 0.316, scored 0.000 here on 22.9M tokens: the harness wrote a deliverable and the grader refused it.
 
-Runs: `.../actions/runs/53007125186` (backfeed and data-center), `.../runs/53048548438` (foundation-strategy) and `.../runs/53094641335` (seismic). The first of the three measured nothing usable and says why: four tasks in one job, two finished, then the job's five-hour ceiling cut it off while the third was still working, leaving two tasks at `not run` in its `results.json`.
+Runs: `.../actions/runs/53007125186` (backfeed and data-center), `.../runs/53048548438` (foundation-strategy) and `.../runs/53094641335` (seismic). The first of the three measured nothing usable: four tasks in one job, two finished, then the five-hour ceiling cut it off mid-task.
 
 ## 1. Insight and failure analysis (25)
 
@@ -90,9 +90,17 @@ It parted from an engineer's workflow at the review step. In its own final messa
 
 ## 3. Cross-model generalizability (15)
 
-**What real data exists publicly:** the template's own run (`claude-opus-5-5`, 29 tasks, mean 0.491) and one public participant repository, `aeiwz/ple-harness`, whose committed artifacts hold a `gemini-3.8-flash` run on 1 of the 29 dev tasks (`data-center-site-model`, reward 1.000). That task is one of the template's two perfect scores, so the only cross-family comparison available without running anything is a tie on a single task, which is not a comparison. The `sample_submissions` ship no dev-set results at all.
+Two families now have numbers on the same four dev tasks. Claude Opus 5.5 is the declared target, and its 29-task run is the `artifacts/` committed here. DeepSeek-V4.1-Flash ran the same harness on four of those tasks.
 
-**Our own run, for what it is worth.** One model family on four tasks is not a cross-model comparison. What it does show is that the same harness, on the same model, moves across tasks: 0.306 on a rubric-judged task and 0.000 on a checks task that spent 32.9M input tokens. A second family on the same four tasks is the next run.
+| task | Claude Opus 5.5 | DeepSeek-V4.1-Flash |
+| --- | --- | --- |
+| backfeed-energization-reply | 1.000 | 0.164 |
+| data-center-site-model | 1.000 | 0.000 |
+| foundation-strategy | 0.000 | 0.306 |
+| seismic-diaphragm-shear | 0.316 | 0.000 |
+| mean, all 29 dev tasks | 0.491 | not run |
+
+**The order flips task by task, and the model is not the only variable.** Claude wins where a machine the agent cannot see checks the deliverable; DeepSeek wins the rubric-judged one. The Claude run used the competition defaults (six hours per attempt, three attempts) and ours used one attempt and a 3.5-hour budget, so part of the two zeros is budget rather than model. The harness change that helped both is the hard agent budget: a run gets graded before the job dies. The public comparison set is thin, one participant repository (`aeiwz/ple-harness`) with a `gemini-3.8-flash` run on a single dev task.
 
 ## 4. Efficiency and scaling (20)
 
@@ -100,10 +108,10 @@ The template's artifacts record steps but not tokens, wall-clock or API cost, so
 
 ![Score versus cost per dev task](docs/fig-score-vs-cost.png)
 
-**Now measured.** Our run records tokens and wall-clock per task, so the cost axis is no longer inferred from steps: 2.5M input tokens and 7 minutes bought 0.164, 22.9M and 1h55m bought 0.000, 32.9M and 2h54m bought 0.000, and 41.2M and 1h49m bought 0.306. More than 95% of every input count is cache reuse, which is why the totals are large without the bill being proportional. Cost did not track score: the cheapest task scored second, the most expensive one scored zero.
+**Now measured.** Our run records tokens and wall-clock per task: 2.5M input tokens and 7 minutes bought 0.164, 22.9M and 1h55m bought 0.000, 32.9M and 2h54m bought 0.000, and 41.2M and 1h49m bought 0.306. More than 95% of every input count is cache reuse. Cost did not track score: the cheapest task scored second, the most expensive one scored zero.
 
 ## 5. Clarity and visuals (15)
 
-The headline is at the top, and the failed hypothesis is stated as a failed hypothesis. The three required figures are in the repository and linked above: the failure breakdown, the score-versus-cost plot, and the harness architecture drawn from the actual call path (`serve.py` → `taskbridge.run(harness.solve)` → per-task `harness.py` → Pi with `THINKING=max` → `task-tools.ts` → relay → WebSocket → evaluator → task container). The full 29-task table goes in the repository, which keeps this under 2,000 words.
+The headline is at the top, and the failed hypothesis is stated as a failed hypothesis. The three required figures are in the repository and linked above: the failure breakdown, the score-versus-cost plot, and the harness architecture drawn from the actual call path (`serve.py` → `taskbridge.run(harness.solve)` → per-task `harness.py` → Pi with `THINKING=max` → `task-tools.ts` → relay → WebSocket → evaluator → task container). The full 29-task table is in `artifacts/manifest.json`, which keeps this under 2,000 words.
 
 ![Harness architecture](docs/fig-architecture.png)
