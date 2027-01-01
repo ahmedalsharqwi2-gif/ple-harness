@@ -1,6 +1,6 @@
 # PLE dev set: effort did not buy score, and the agent's own "all checks pass" carried no signal
 
-**Repo:** https://github.com/ahmedalsharqwi2-gif/ple-harness · **Commit:** `21352cd175a2121f470d841227e2c76deac36925` (`main`; the tree this text is committed on top of, with `submission.yaml`, `serve.py`, `harness.py`, `sanitize_proxy.py`, the Apache-2.0 `LICENSE` and the unpacked `artifacts/`) · **Target `model_api`:** `google-cloud/claude-opus-5-5` (declared in `submission.yaml` on `main`, which is what the evaluator runs) · **License:** Apache-2.0, as shipped in the template
+**Repo:** https://github.com/ahmedalsharqwi2-gif/ple-harness · **Commit:** `efb02bb5e171bf7f155b2c7a7b1c5526da6e24ff` (`main`; the tree this text is committed on top of, with `submission.yaml`, `serve.py`, `harness.py`, `sanitize_proxy.py`, the Apache-2.0 `LICENSE` and the unpacked `artifacts/`) · **Target `model_api`:** `google-cloud/claude-opus-5-5` (declared in `submission.yaml` on `main`, which is what the evaluator runs) · **License:** Apache-2.0, as shipped in the template
 
 **On the model:** `submission.yaml` declares `google-cloud/claude-opus-5-5`, one of the official models the competition allows, and the 29-task `artifacts/` committed here are that model's own run (its manifest names it). Our four-task dev run used `openai-compatible/DeepSeek-V4.1-Flash` through Token Lab, because no billed Vertex proxy was available to this entry; the competition allows any model for local runs. Every number is labelled with the model that produced it.
 
